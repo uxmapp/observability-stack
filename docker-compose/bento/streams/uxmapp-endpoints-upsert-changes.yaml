@@ -15,8 +15,8 @@ pipeline:
 
         tls:
           enabled: true
-          #root_cas_file: node-custom-ca.pem
-          skip_cert_verify: true
+          root_cas_file: /opt/bento/certs/ca-bundle.pem
+          skip_cert_verify: false
 
         # Added Basic Authentication for Input
         # failed to json unmarshal body: invalid character 'U' errors is due to Unauthorized being returned.
@@ -79,8 +79,8 @@ output:
 
     tls:
       enabled: true
-      #root_cas_file: node-custom-ca.pem
-      skip_cert_verify: true
+      root_cas_file: /opt/bento/certs/ca-bundle.pem
+      skip_cert_verify: false
 
     # Added Basic Authentication for Input
     basic_auth:
