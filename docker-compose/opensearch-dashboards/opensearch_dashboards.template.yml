@@ -7,6 +7,13 @@ server.host: '0.0.0.0'
 server.port: 5601
 server.name: 'observability-stack-dashboards'
 
+# HTTPS for the web UI. OSD_SSL_ENABLED is true when OPENSEARCH_DASHBOARDS_PROTOCOL=https.
+# The certificate comes from the certs service (OSD_TLS_MODE: selfsigned, custom or letsencrypt);
+# see docker-compose/certs/README.md. Dashboards restarts by itself when the certificate is renewed.
+server.ssl.enabled: OSD_SSL_ENABLED
+server.ssl.certificate: /usr/share/opensearch-dashboards/config/certs/cert.pem
+server.ssl.key: /usr/share/opensearch-dashboards/config/certs/key.pem
+
 # OpenSearch connection configuration
 # URL of the OpenSearch cluster to connect to
 opensearch.hosts: ["OPENSEARCH_HOSTS"]
@@ -17,8 +24,9 @@ opensearch.username: "OPENSEARCH_USER"
 opensearch.password: "OPENSEARCH_PASSWORD"
 
 # SSL/TLS configuration
-# Disable certificate verification for development with self-signed certs
-opensearch.ssl.verificationMode: 'none'
+# Verify OpenSearch against the stack's private CA (plus the public CAs, for a managed OpenSearch)
+opensearch.ssl.verificationMode: 'full'
+opensearch.ssl.certificateAuthorities: ['/usr/share/opensearch-dashboards/config/certs/ca-bundle.pem']
 
 # Request timeout for OpenSearch queries (in milliseconds)
 # Increase if working with large datasets
@@ -108,7 +116,8 @@ opensearch_alerting.pplAlertingEnabled: true
 observability.slo.enabled: true
 workspace.enabled: true
 data_source.enabled: true
-data_source.ssl.verificationMode: none
+data_source.ssl.verificationMode: full
+data_source.ssl.certificateAuthorities: ['/usr/share/opensearch-dashboards/config/certs/ca-bundle.pem']
 datasetManagement.enabled: true
 data.savedQueriesNewUI.enabled: true
 opensearchDashboards.branding.useExpandedHeader: false
