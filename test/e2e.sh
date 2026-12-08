@@ -6,8 +6,15 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"
 
 cleanup() {
+  local rc=$?
+  # Dump logs before teardown removes the containers (a later CI step would find none)
+  if [ "$rc" -ne 0 ]; then
+    echo "==> Test failed (exit $rc), container logs:"
+    docker compose --project-directory "$PROJECT_DIR" logs --no-color --tail=100 2>&1 || true
+  fi
   echo "==> Tearing down..."
   docker compose --project-directory "$PROJECT_DIR" down -v --remove-orphans 2>/dev/null || true
+  return "$rc"
 }
 trap cleanup EXIT
 

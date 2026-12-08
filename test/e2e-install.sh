@@ -8,11 +8,20 @@ INSTALL_DIR="/tmp/observability-stack-e2e"
 rm -rf "$INSTALL_DIR"
 
 cleanup() {
-  echo "==> Tearing down..."
+  local rc=$?
   if [ -d "$INSTALL_DIR" ]; then
+    # Dump logs before teardown removes the containers (a later CI step would find none)
+    if [ "$rc" -ne 0 ]; then
+      echo "==> Test failed (exit $rc), container logs:"
+      docker compose -f "$INSTALL_DIR/docker-compose.yml" --project-directory "$INSTALL_DIR" logs --no-color --tail=100 2>&1 || true
+    fi
+    echo "==> Tearing down..."
     docker compose -f "$INSTALL_DIR/docker-compose.yml" --project-directory "$INSTALL_DIR" down -v --remove-orphans 2>/dev/null || true
+    # The certs container writes certs/ as root; remove it from a container, as the runner user can't
+    docker run --rm -v "$INSTALL_DIR:/install" "alpine:${TLS_ALPINE_VERSION:-3.22}" rm -rf /install/certs 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
   fi
+  return "$rc"
 }
 trap cleanup EXIT
 
