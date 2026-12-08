@@ -238,6 +238,17 @@ services:
       - PROMETHEUS_PORT=${PROMETHEUS_PORT}
       # seconds between certificate checks (restarts Data Prepper when its certificate changed)
       - CERT_WATCH_INTERVAL=${CERT_WATCH_INTERVAL:-300}
+      # Restart when the OTLP port stays closed: if Data Prepper starts before OpenSearch is ready
+      # (after a host reboot Docker starts containers without depends_on ordering), its pipelines
+      # can halt while the JVM keeps running, and traces are dropped until someone restarts it.
+      - LIVENESS_PORTS=21890
+      - LIVENESS_GRACE=${DATA_PREPPER_LIVENESS_GRACE:-300}
+    healthcheck:
+      test: ["CMD", "sh", "/run-with-cert-watch.sh", "--check-ports", "21890"]
+      start_period: 300s
+      interval: 30s
+      timeout: 5s
+      retries: 3
     depends_on:
       certs:
         condition: service_healthy

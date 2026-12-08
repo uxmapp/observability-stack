@@ -59,6 +59,7 @@ certificates without a full restart.
 | `TLS_CHECK_INTERVAL` | `3600` | seconds between the `certs` service's checks |
 | `OTEL_TLS_RELOAD_INTERVAL` | `1h` | how often the collector re-reads its certificate |
 | `CERT_WATCH_INTERVAL` | `300` | seconds between Dashboards' and Data Prepper's certificate checks |
+| `DATA_PREPPER_LIVENESS_GRACE` | `300` | seconds after start before Data Prepper's OTLP port (21890) must be listening; 3 failed checks 30 s apart restart it |
 | `OTEL_COLLECTOR_GRPC_TARGET_PORT` / `_HTTP_TARGET_PORT` | `14317` / `14318` | set to `4317` / `4318` to publish plaintext OTLP instead (not recommended) |
 | `LETSENCRYPT_EMAIL`, `LETSENCRYPT_DNS_PROJECT`, `LETSENCRYPT_HTTP_PORT` | empty / empty / `80` | Let's Encrypt only, see below |
 
@@ -184,6 +185,7 @@ certs/
 | OpenSearch logs `New certificates do not have valid SANs` | Names changed. Run `docker compose restart opensearch` once. |
 | Senders get `connection reset` or `malformed HTTP` on 4317/4318 | They still use `http://`. Switch them to `https://` with the CA, or see "Sending telemetry over TLS". |
 | Let's Encrypt never arrives | Check `docker compose logs certbot`: DNS permissions for `letsencrypt-dns`, or port 80 reachability for `letsencrypt-http` |
+| No new traces, collector logs `Exporting failed. Dropping data.`, Data Prepper shows `Up` | Data Prepper started before OpenSearch was ready (typical after a host reboot) and its pipelines halted. The liveness check restarts it within about 6 minutes of start. Before this change: `docker compose restart data-prepper` once OpenSearch is healthy. |
 | Collector or Data Prepper `permission denied` on `key.pem` | The keys must be group 1000 and mode 0640. Run `docker compose restart certs` to fix ownership. |
 
 Not covered yet: the Helm chart (`charts/`). It still uses its own TLS settings.
