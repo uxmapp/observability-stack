@@ -22,25 +22,37 @@ services:
       sed -i 's|OPENSEARCH_HOSTS|${OPENSEARCH_PROTOCOL}://${OPENSEARCH_HOST}:${OPENSEARCH_PORT}|g' /tmp/opensearch_dashboards.yml &&
       sed -i 's|OPENSEARCH_USER|${OPENSEARCH_USER}|g' /tmp/opensearch_dashboards.yml &&
       sed -i 's|OPENSEARCH_PASSWORD|${OPENSEARCH_PASSWORD}|g' /tmp/opensearch_dashboards.yml &&
+      if [ '${OPENSEARCH_DASHBOARDS_PROTOCOL}' = https ]; then ssl=true; else ssl=false; fi &&
+      sed -i \"s|OSD_SSL_ENABLED|$$ssl|g\" /tmp/opensearch_dashboards.yml &&
       cp /tmp/opensearch_dashboards.yml /usr/share/opensearch-dashboards/config/opensearch_dashboards.yml &&
       cd /usr/share/opensearch-dashboards &&
-      exec ./opensearch-dashboards-docker-entrypoint.sh opensearch-dashboards"
+      exec sh /run-with-cert-watch.sh config/certs/cert.pem,config/certs/key.pem
+      -- ./opensearch-dashboards-docker-entrypoint.sh opensearch-dashboards"
     environment:
       - OPENSEARCH_DASHBOARD_PORT=${OPENSEARCH_DASHBOARDS_PORT}
+      # seconds between certificate checks (restarts Dashboards when its certificate changed)
+      - CERT_WATCH_INTERVAL=${CERT_WATCH_INTERVAL:-300}
     volumes:
       - ./docker-compose/opensearch-dashboards/opensearch_dashboards.template.yml:/tmp/opensearch_dashboards.template.yml
+      - ./docker-compose/certs/run-with-cert-watch.sh:/run-with-cert-watch.sh:ro
+      # cert.pem/key.pem serve :5601 (OSD_TLS_MODE); ca-bundle.pem verifies OpenSearch
+      - ${TLS_CERTS_DIR:-./certs}/dashboards:/usr/share/opensearch-dashboards/config/certs:ro
     ports:
       # Web UI endpoint
       - "${OPENSEARCH_DASHBOARDS_PORT}:5601"
     networks:
       - observability-stack-network
     restart: unless-stopped
+    depends_on:
+      certs:
+        condition: service_healthy
     deploy:
       resources:
         limits:
           memory: ${DASHBOARDS_MEMORY_LIMIT}
     healthcheck:
-      test: curl -f -u '${OPENSEARCH_USER}':'${OPENSEARCH_PASSWORD}' http://localhost:5601/api/status || exit 1
+      # -k: in letsencrypt mode the certificate does not name localhost
+      test: curl -fk -u '${OPENSEARCH_USER}':'${OPENSEARCH_PASSWORD}' ${OPENSEARCH_DASHBOARDS_PROTOCOL}://localhost:5601/api/status || exit 1
       start_period: 60s
       interval: 10s
       timeout: 5s

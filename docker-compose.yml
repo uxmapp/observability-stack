@@ -33,6 +33,97 @@ volumes:
     driver: local
 
 services:
+  # TLS material for the whole stack (see docker-compose/certs/README.md). Creates a private CA and the OpenSearch,
+  # OTLP (collector + Data Prepper) and Dashboards certificates on first start, then re-checks every
+  # TLS_CHECK_INTERVAL seconds and renews what is about to expire. Everything else waits for it.
+  certs:
+    image: alpine:${TLS_ALPINE_VERSION:-3.22}
+    container_name: certs
+    command: ["sh", "-c", "apk add --no-cache -q openssl && exec sh /generate-certs.sh loop"]
+    volumes:
+      - ./docker-compose/certs/generate-certs.sh:/generate-certs.sh:ro
+      - ${TLS_CERTS_DIR:-./certs}:/certs
+    environment:
+      - TLS_PUBLIC_HOSTNAMES=${TLS_PUBLIC_HOSTNAMES:-}
+      - TLS_PUBLIC_IPS=${TLS_PUBLIC_IPS:-}
+      - OSD_TLS_MODE=${OSD_TLS_MODE:-selfsigned}
+      - TLS_LEAF_DAYS=${TLS_LEAF_DAYS:-825}
+      - TLS_RENEW_BEFORE_DAYS=${TLS_RENEW_BEFORE_DAYS:-30}
+      - TLS_CHECK_INTERVAL=${TLS_CHECK_INTERVAL:-3600}
+    networks:
+      - observability-stack-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "test", "-f", "/certs/.ready"]
+      start_period: 120s
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    logging: *logging
+
+  # Let's Encrypt for OpenSearch Dashboards (OSD_TLS_MODE=letsencrypt). Enable exactly one of these
+  # with COMPOSE_PROFILES: letsencrypt-dns (DNS-01 via Google Cloud DNS, no inbound port needed) or
+  # letsencrypt-http (HTTP-01, needs port 80 free and reachable). Certbot renews twice a day; the
+  # certs service copies the result to certs/dashboards and Dashboards restarts to load it.
+  certbot-dns:
+    image: certbot/dns-google:${CERTBOT_VERSION:-v4.1.1}
+    container_name: certbot
+    profiles: ["letsencrypt-dns"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        project_arg=""
+        [ -n "$${LETSENCRYPT_DNS_PROJECT:-}" ] && project_arg="--dns-google-project $${LETSENCRYPT_DNS_PROJECT}"
+        host="$${TLS_PUBLIC_HOSTNAMES%%,*}"
+        while :; do
+          certbot certonly --non-interactive --agree-tos --keep-until-expiring \
+            --config-dir /certs/letsencrypt --work-dir /tmp/certbot --logs-dir /tmp/certbot \
+            -m "$${LETSENCRYPT_EMAIL}" --dns-google --dns-google-propagation-seconds 90 $${project_arg} \
+            --cert-name "$${host}" -d "$${host}" \
+            || echo "[certbot] attempt failed, retrying in 12h"
+          sleep 43200
+        done
+    volumes:
+      - ${TLS_CERTS_DIR:-./certs}:/certs
+    environment:
+      - TLS_PUBLIC_HOSTNAMES=${TLS_PUBLIC_HOSTNAMES:-}
+      - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-}
+      - LETSENCRYPT_DNS_PROJECT=${LETSENCRYPT_DNS_PROJECT:-}
+    restart: unless-stopped
+    logging: *logging
+
+  certbot-http:
+    image: certbot/certbot:${CERTBOT_VERSION:-v4.1.1}
+    container_name: certbot
+    profiles: ["letsencrypt-http"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        host="$${TLS_PUBLIC_HOSTNAMES%%,*}"
+        while :; do
+          certbot certonly --non-interactive --agree-tos --keep-until-expiring \
+            --config-dir /certs/letsencrypt --work-dir /tmp/certbot --logs-dir /tmp/certbot \
+            -m "$${LETSENCRYPT_EMAIL}" --standalone \
+            --cert-name "$${host}" -d "$${host}" \
+            || echo "[certbot] attempt failed, retrying in 12h"
+          sleep 43200
+        done
+    ports:
+      - "${LETSENCRYPT_HTTP_PORT:-80}:80"
+    volumes:
+      - ${TLS_CERTS_DIR:-./certs}:/certs
+    environment:
+      - TLS_PUBLIC_HOSTNAMES=${TLS_PUBLIC_HOSTNAMES:-}
+      - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-}
+    restart: unless-stopped
+    logging: *logging
+
   bento:
     image: ghcr.io/warpstreamlabs/bento:${BENTO_VERSION}
     container_name: bento
@@ -42,6 +133,7 @@ services:
       - ./docker-compose/bento/streams/:/opt/bento/streams
       - ./docker-compose/bento/config.yaml:/opt/bento/config.yaml
       - ./docker-compose/bento/resources.yaml:/opt/bento/resources.yaml
+      - ${TLS_CERTS_DIR:-./certs}/clients:/opt/bento/certs:ro
     networks:
       - observability-stack-network
     restart: unless-stopped
@@ -54,6 +146,8 @@ services:
       - DELL_CLIENT_ID={DELL_CLIENT_ID}
       - DELL_CLIENT_SECRET=${DELL_CLIENT_SECRET}
     depends_on:
+      certs:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
         required: false
@@ -66,11 +160,15 @@ services:
     command: ["--config=/etc/otelcol-config.yml"]
     volumes:
       - ./docker-compose/otel-collector/config.yaml:/etc/otelcol-config.yml
+      - ${TLS_CERTS_DIR:-./certs}/otlp:/etc/otelcol-certs:ro
+    # the collector runs as 10001; group 1000 lets it read the OTLP private key (0640)
+    group_add:
+      - "1000"
     ports:
-      # OTLP gRPC receiver - high-performance binary protocol
-      - "${OTEL_COLLECTOR_PORT_GRPC}:4317"
-      # OTLP HTTP receiver - easier debugging and browser compatibility
-      - "${OTEL_COLLECTOR_PORT_HTTP}:4318"
+      # OTLP gRPC / HTTP. Published to the host on the TLS receivers (14317/14318, see docker-compose/certs/README.md);
+      # containers in this network keep using the plaintext receivers on 4317/4318.
+      - "${OTEL_COLLECTOR_PORT_GRPC}:${OTEL_COLLECTOR_GRPC_TARGET_PORT:-14317}"
+      - "${OTEL_COLLECTOR_PORT_HTTP}:${OTEL_COLLECTOR_HTTP_TARGET_PORT:-14318}"
       # Metrics endpoint for collector self-monitoring
       - "${OTEL_COLLECTOR_METRICS_PORT}:8888"
     networks:
@@ -87,7 +185,11 @@ services:
       - OPENSEARCH_HOST=${OPENSEARCH_HOST}
       - OPENSEARCH_PORT=${OPENSEARCH_PORT}
       - GOMEMLIMIT=160MiB
+      # how often the TLS receiver re-reads a renewed certificate
+      - OTEL_TLS_RELOAD_INTERVAL=${OTEL_TLS_RELOAD_INTERVAL:-1h}
     depends_on:
+      certs:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
         required: false
@@ -111,12 +213,19 @@ services:
       sed -i 's|PROMETHEUS_HOST|${PROMETHEUS_HOST}|g' /tmp/pipelines.yaml &&
       sed -i 's|PROMETHEUS_PORT|${PROMETHEUS_PORT}|g' /tmp/pipelines.yaml &&
       mv /tmp/pipelines.yaml /usr/share/data-prepper/pipelines/pipelines.yaml &&
-      exec /usr/share/data-prepper/bin/data-prepper"
+      exec sh /run-with-cert-watch.sh /usr/share/data-prepper/certs/cert.pem,/usr/share/data-prepper/certs/key.pem
+      -- /usr/share/data-prepper/bin/data-prepper"
     volumes:
       - ./docker-compose/data-prepper/pipelines.template.yaml:/tmp/pipelines.template.yaml
       - ./docker-compose/data-prepper/data-prepper-config.yaml:/usr/share/data-prepper/config/data-prepper-config.yaml
+      - ./docker-compose/certs/run-with-cert-watch.sh:/run-with-cert-watch.sh:ro
+      # cert.pem/key.pem serve OTLP on 21890; ca-bundle.pem verifies OpenSearch
+      - ${TLS_CERTS_DIR:-./certs}/otlp:/usr/share/data-prepper/certs:ro
+    # group 1000 lets the data_prepper user read the OTLP private key (0640)
+    group_add:
+      - "1000"
     ports:
-      # OTLP gRPC receiver from OpenTelemetry Collector
+      # OTLP gRPC receiver from OpenTelemetry Collector (TLS, private CA)
       - "${DATA_PREPPER_OTLP_PORT}:21890"
       # OTLP HTTP receiver
       - "${DATA_PREPPER_HTTP_PORT}:21892"
@@ -127,7 +236,22 @@ services:
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
       - PROMETHEUS_HOST=${PROMETHEUS_HOST}
       - PROMETHEUS_PORT=${PROMETHEUS_PORT}
+      # seconds between certificate checks (restarts Data Prepper when its certificate changed)
+      - CERT_WATCH_INTERVAL=${CERT_WATCH_INTERVAL:-300}
+      # Restart when the OTLP port stays closed: if Data Prepper starts before OpenSearch is ready
+      # (after a host reboot Docker starts containers without depends_on ordering), its pipelines
+      # can halt while the JVM keeps running, and traces are dropped until someone restarts it.
+      - LIVENESS_PORTS=21890
+      - LIVENESS_GRACE=${DATA_PREPPER_LIVENESS_GRACE:-300}
+    healthcheck:
+      test: ["CMD", "sh", "/run-with-cert-watch.sh", "--check-ports", "21890"]
+      start_period: 300s
+      interval: 30s
+      timeout: 5s
+      retries: 3
     depends_on:
+      certs:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
         required: false
@@ -215,11 +339,15 @@ services:
     volumes:
       - ./docker-compose/alertmanager/alertmanager.template.yml:/tmp/alertmanager.template.yml:ro
       - alertmanager-data:/alertmanager
+      - ${TLS_CERTS_DIR:-./certs}/clients:/etc/alertmanager/certs:ro
     ports:
       - "${ALERTMANAGER_PORT}:9093"
     environment:
       - OPENSEARCH_USER=${OPENSEARCH_USER}
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
+    depends_on:
+      certs:
+        condition: service_healthy
     networks:
       - observability-stack-network
     restart: unless-stopped
@@ -278,18 +406,22 @@ services:
     container_name: opensearch-exporter
     command:
       - --es.uri=${OPENSEARCH_PROTOCOL}://${OPENSEARCH_HOST}:${OPENSEARCH_PORT}
-      - --es.ssl-skip-verify
+      - --es.ca=/certs/ca-bundle.pem
       - --es.all
       - --es.indices
       - --es.shards
     environment:
       - ES_USERNAME=${OPENSEARCH_USER}
       - ES_PASSWORD=${OPENSEARCH_PASSWORD}
+    volumes:
+      - ${TLS_CERTS_DIR:-./certs}/clients:/certs:ro
     ports:
       - "9114:9114"
     networks:
       - observability-stack-network
     depends_on:
+      certs:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
         required: false

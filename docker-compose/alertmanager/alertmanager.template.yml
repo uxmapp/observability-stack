@@ -68,7 +68,7 @@ receivers:
             username: OPENSEARCH_USER
             password: OPENSEARCH_PASSWORD
           tls_config:
-            insecure_skip_verify: true
+            ca_file: /etc/alertmanager/certs/ca-bundle.pem
         send_resolved: true
 
   # OTel Demo critical — checkout/payment/frontend failures
