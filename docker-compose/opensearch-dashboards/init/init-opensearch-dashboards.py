@@ -117,21 +117,132 @@ def configure_ism_policies():
 # ── Index housekeeping ───────────────────────────────────────────────────────────────────────
 # Keeps a single-node cluster under cluster.max_shards_per_node (default 1000). At that limit
 # OpenSearch refuses to create indices, so new daily indices are rejected (data dropped) and
-# Dashboards cannot create its saved-objects index on an upgrade. Replicas on one node can never be
-# assigned but still count against the limit, so on a single node this sets number_of_replicas to 0
-# (cluster default plus existing indices). It changes a setting only: no index or document is deleted.
-# `python init.py housekeeping --dry-run` prints what would change without changing anything.
+# Dashboards cannot create its saved-objects index on an upgrade.
+#   1. Replicas on one node can never be assigned but still count against the limit
+#      -> number_of_replicas 0 (cluster default plus existing indices), single-node only. Deletes nothing.
+#   2. Date-named daily indices (name-YYYY.MM.DD, written by external senders) cannot roll over: a
+#      policy that starts with rollover fails ("Missing rollover_alias") and never deletes
+#      -> DAILY_INDEX_RETENTION gives each listed family a delete-only policy, attached to existing
+#      indices too. THIS DELETES DATA: only families listed there, only indices older than the days given.
+# `python init.py housekeeping --dry-run` prints what would change, and what would be deleted, without
+# changing anything.
+DAILY_INDEX_RETENTION = os.getenv("DAILY_INDEX_RETENTION", "")
 SINGLE_NODE_ZERO_REPLICAS = os.getenv("SINGLE_NODE_ZERO_REPLICAS", "true").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _os(method, path, dry_run=False, **kwargs):
     """Request against OpenSearch. In dry-run mode writes are printed, not sent."""
     if dry_run and method != "GET":
-        shown = path if len(path) <= 100 else f"{path[:100]}..."
+        shown = path if len(path) <= 100 else f"{path[:100]}... ({path.count(',') + 1} indices)"
         print(f"    [dry-run] {method} {shown} {json.dumps(kwargs.get('json'))[:120] if kwargs.get('json') else ''}")
         return None
     return requests.request(method, f"{OPENSEARCH_ENDPOINT}/{path.lstrip('/')}", auth=(USERNAME, PASSWORD),
                             verify=False, timeout=60, **kwargs)
+
+
+def parse_daily_index_retention(value):
+    """'uxmapp_confidential-*=30,ss4o_metrics-otel-*=60' -> [('uxmapp_confidential-*', 30), ...]"""
+    result = []
+    for item in filter(None, (part.strip() for part in value.split(","))):
+        pattern, sep, days = item.partition("=")
+        pattern = pattern.strip()
+        if not sep or not pattern.endswith("*") or not days.strip().isdigit() or int(days) < 1:
+            raise ValueError(f"DAILY_INDEX_RETENTION entry {item!r}: expected <prefix>*=<days>, days >= 1")
+        result.append((pattern, int(days)))
+    return result
+
+
+def daily_policy_id(pattern):
+    """uxmapp_confidential-* -> uxmapp_confidential-policy (the id the existing broken policies use)."""
+    return pattern.rstrip("*").rstrip("-_.") + "-policy"
+
+
+def _daily_delete_policy(policy_id, pattern, retention_days):
+    """Delete-only ISM policy for date-named daily indices: no rollover, delete at retention_days."""
+    return {
+        "policy": {
+            "description": f"Delete {pattern} indices {retention_days} days after creation (daily indices, no rollover)",
+            "default_state": "hot",
+            "states": [
+                {"name": "hot", "actions": [],
+                 "transitions": [{"state_name": "delete", "conditions": {"min_index_age": f"{retention_days}d"}}]},
+                {"name": "delete", "actions": [{"retry": {"count": 3, "backoff": "exponential", "delay": "1m"},
+                                                "delete": {}}], "transitions": []},
+            ],
+            "ism_template": [{"index_patterns": [pattern], "priority": 200}],
+        }
+    }
+
+
+def _upsert_policy(policy_id, body, dry_run):
+    """Create or update the policy. Returns True when it was created or changed."""
+    resp = _os("GET", f"_plugins/_ism/policies/{policy_id}")
+    if resp.status_code == 200:
+        old = resp.json()
+        if json.dumps(old["policy"].get("states"), sort_keys=True) == json.dumps(body["policy"]["states"], sort_keys=True):
+            print(f"  ✅ {policy_id} up to date")
+            return False
+        resp = _os("PUT", f"_plugins/_ism/policies/{policy_id}?if_seq_no={old['_seq_no']}&if_primary_term={old['_primary_term']}",
+                   dry_run, json=body)
+    else:
+        resp = _os("PUT", f"_plugins/_ism/policies/{policy_id}", dry_run, json=body)
+    if resp is not None:
+        print(f"  {'✅' if resp.status_code in (200, 201) else '⚠️ '} {policy_id}: {resp.status_code} {'' if resp.ok else resp.text[:160]}")
+    return True
+
+
+def _explain(pattern):
+    """{index: (policy_id or None, failed)} for open indices matching pattern."""
+    resp = _os("GET", f"_plugins/_ism/explain/{pattern}")
+    if resp.status_code != 200:
+        print(f"  ⚠️  explain {pattern}: {resp.status_code} {resp.text[:160]}")
+        return {}
+    result = {}
+    for index, info in resp.json().items():
+        if index == "total_managed_indices" or not isinstance(info, dict):
+            continue
+        policy = info.get("index.plugins.index_state_management.policy_id") or info.get("policy_id")
+        result[index] = (policy, bool((info.get("action") or {}).get("failed")))
+    return result
+
+
+def _attach(pattern, policy_id, dry_run, policy_changed):
+    """Put policy_id on every open index matching pattern: adopt unmanaged indices and move those on
+    another policy or stuck in a failed action. A managed index keeps the policy version it started
+    with, so after a policy change every index on it is re-attached to pick up the new version."""
+    indices = _explain(pattern)
+    to_add = sorted(i for i, (p, _) in indices.items() if p is None)
+    to_move = sorted(i for i, (p, failed) in indices.items()
+                     if p is not None and (p != policy_id or failed or policy_changed))
+    print(f"  {pattern}: {len(indices)} indices, {len(to_add)} unmanaged, {len(to_move)} to move to {policy_id}")
+    for chunk_start in range(0, len(to_move), 50):
+        chunk = ",".join(to_move[chunk_start:chunk_start + 50])
+        _os("POST", f"_plugins/_ism/remove/{chunk}", dry_run)
+        to_add.extend(to_move[chunk_start:chunk_start + 50])
+    for chunk_start in range(0, len(to_add), 50):
+        chunk = ",".join(sorted(to_add)[chunk_start:chunk_start + 50])
+        resp = _os("POST", f"_plugins/_ism/add/{chunk}", dry_run, json={"policy_id": policy_id})
+        if resp is not None and (resp.status_code != 200 or resp.json().get("failures")):
+            print(f"  ⚠️  add {policy_id}: {resp.status_code} {resp.text[:200]}")
+
+
+def _print_retention_impact(pattern, retention_days, dry_run=False):
+    """Report the indices the policy deletes on its next run (older than retention_days); a dry run
+    lists every one of them by name."""
+    resp = _os("GET", f"_cat/indices/{pattern}?h=index,creation.date,docs.count,store.size&bytes=mb&format=json&expand_wildcards=open")
+    if resp.status_code != 200:
+        return
+    cutoff = (time.time() - retention_days * 86400) * 1000
+    old = sorted((r for r in resp.json() if int(r["creation.date"]) < cutoff), key=lambda r: r["index"])
+    if not old:
+        print(f"    deletes nothing yet (no index older than {retention_days}d)")
+        return
+    docs = sum(int(r["docs.count"] or 0) for r in old)
+    size = sum(float(r["store.size"] or 0) for r in old)
+    print(f"    deletes {len(old)} indices older than {retention_days}d ({docs} docs, {size:.0f} MB)")
+    if dry_run:
+        for r in old:
+            print(f"      - {r['index']}  ({r['docs.count']} docs, {r['store.size']} MB)")
 
 
 def ensure_single_node_replicas(dry_run):
@@ -156,7 +267,17 @@ def ensure_single_node_replicas(dry_run):
 def run_index_housekeeping(dry_run=False):
     print(f"🧹 Index housekeeping{' (dry run)' if dry_run else ''}...")
     try:
+        retention = parse_daily_index_retention(DAILY_INDEX_RETENTION)
+    except ValueError as e:
+        print(f"  ⚠️  {e}; skipping daily index retention")
+        retention = []
+    try:
         ensure_single_node_replicas(dry_run)
+        for pattern, days in retention:
+            policy_id = daily_policy_id(pattern)
+            changed = _upsert_policy(policy_id, _daily_delete_policy(policy_id, pattern, days), dry_run)
+            _attach(pattern, policy_id, dry_run, policy_changed=changed)
+            _print_retention_impact(pattern, days, dry_run)
     except requests.exceptions.RequestException as e:
         print(f"  ⚠️  housekeeping: {e}")
 
@@ -2086,7 +2207,7 @@ def main():
     # Configure ISM retention policies (overrides Data Prepper rollover-only defaults)
     configure_ism_policies()
 
-    # Replicas 0 on a single node (shard limit); deletes nothing
+    # Replicas 0 on a single node; delete-only retention for the DAILY_INDEX_RETENTION families
     run_index_housekeeping()
 
     # Evaluation index for Agent Evaluations (rollover only)

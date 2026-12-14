@@ -214,12 +214,23 @@ The docker-compose.yml file mounts these configurations into the containers.
 ## Data Retention
 
 - **Logs, Traces and Evaluations**: Managed by ISM (Index State Management) policies. Indices roll over every 24 hours (or at 50GB) and are automatically deleted after `ISM_RETENTION_DAYS` (default: 7 days). Configure in `.env`.
+- **Date-named daily indices** written by senders outside the stack (`uxmapp_confidential-2026.12.14`, `ss4o_metrics-otel-…`): these cannot roll over, so each family listed in `DAILY_INDEX_RETENTION` (`<prefix>*=<days>`, comma separated) gets a delete-only policy. Families not listed are never deleted.
 - **Metrics**: 30 days (configured via `PROMETHEUS_RETENTION` in `.env`)
 
 To change OpenSearch index retention:
 ```env
 # .env — number of days to keep log/trace/service-map/evaluation indices (0 = never delete)
 ISM_RETENTION_DAYS=7
+```
+
+The `opensearch-dashboards-init` job also attaches the `DAILY_INDEX_RETENTION` policies to indices
+that already exist (ISM's `ism_template` only covers indices created after the policy). The first run
+after adding a family or shortening its retention therefore deletes every index of it older than the
+retention. Snapshot the host and preview it first; the dry run lists each index it would delete:
+
+```bash
+docker compose run --rm --no-deps opensearch-dashboards-init \
+  sh -c "pip install -q requests pyyaml && python -u /init.py housekeeping --dry-run"
 ```
 
 ### Shard limit on a single node
