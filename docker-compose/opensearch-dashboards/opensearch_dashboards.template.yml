@@ -77,6 +77,8 @@ server.cors: true
 # Relaxed for development, should be stricter in production
 csp.strict: false
 csp.warnLegacyBrowsers: false
+# Carried over from dev-indexer1, where it had been set locally: allows inline scripts
+csp.loosenCspDirectives: ["script-src"]
 
 # Saved objects configuration
 # Maximum number of saved objects to import at once (in bytes)
@@ -126,3 +128,6 @@ opensearchDashboards.enableIconSideNav: true
 uiSettings.overrides.home:useNewHomePage: true
 uiSettings.overrides.query:enhancements:enabled: true
 uiSettings.overrides.explore:experimental: true
+
+# AI Assistant (chat): root agent wired via .plugins-ml-config os_chat
+assistant.chat.enabled: true

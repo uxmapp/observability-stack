@@ -83,3 +83,58 @@ groups:
             The outbound queue is filling up. Check the downstream backend
             for slow writes; sustained backpressure will eventually cause
             OtelCollectorExportFailures.
+
+  # OpenSearch health, from the opensearch-exporter scrape (prometheus/opensearch-exporter in the
+  # collector). On 2026-12-14 a single-node cluster sat at 999/1000 shards for two days: OpenSearch
+  # refused every new daily index (the data was dropped) and nothing alerted.
+  - name: opensearch_health
+    interval: 60s
+    rules:
+      # cluster.max_shards_per_node defaults to 1000 and counts unassigned replicas too.
+      - alert: OpenSearchShardsNearLimit
+        expr: >-
+          max(elasticsearch_cluster_health_active_shards + elasticsearch_cluster_health_unassigned_shards)
+          / (1000 * max(elasticsearch_cluster_health_number_of_data_nodes)) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+          component: observability-stack
+        annotations:
+          summary: "OpenSearch at {{ $value | humanizePercentage }} of its shard limit"
+          description: >-
+            At 100% OpenSearch refuses to create indices and new daily indices are lost. Check the
+            ISM policies (ISM_RETENTION_DAYS, DAILY_INDEX_RETENTION) and replicas on a single node.
+
+      - alert: OpenSearchClusterRed
+        expr: max(elasticsearch_cluster_health_status{color="red"}) == 1
+        for: 5m
+        labels:
+          severity: critical
+          component: observability-stack
+        annotations:
+          summary: "OpenSearch cluster is red"
+          description: >-
+            At least one primary shard is unassigned; writes to those indices fail.
+
+      - alert: OpenSearchClusterYellow
+        expr: max(elasticsearch_cluster_health_status{color="yellow"}) == 1
+        for: 1h
+        labels:
+          severity: warning
+          component: observability-stack
+        annotations:
+          summary: "OpenSearch cluster has been yellow for an hour"
+          description: >-
+            Replicas are unassigned. On a single node this means an index was created with
+            replicas (see SINGLE_NODE_ZERO_REPLICAS); each one still counts against the shard limit.
+
+      - alert: OpenSearchExporterDown
+        expr: up{job="opensearch-exporter"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          component: observability-stack
+        annotations:
+          summary: "opensearch-exporter is not being scraped"
+          description: >-
+            The OpenSearch health alerts above cannot fire while the exporter is down.

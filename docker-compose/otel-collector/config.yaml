@@ -56,6 +56,34 @@ receivers:
             - target_label: service.name
               replacement: otel-collector
 
+  # Cortex's own metrics (ingester, compactor, ruler), so the metrics store can be watched too.
+  prometheus/cortex:
+    config:
+      scrape_configs:
+        - job_name: prometheus-cortex
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["prometheus:9090"]
+          relabel_configs:
+            - target_label: service.name
+              replacement: prometheus-cortex
+
+  # OpenSearch cluster, node and index metrics from the opensearch-exporter service
+  # (elasticsearch_* series: health, shard counts, heap, rejections). The OpenSearch image has no
+  # Prometheus plugin since 3.10, so the exporter is the only source; the OpenSearch alerts in
+  # docker-compose/prometheus/rules-stack depend on this scrape.
+  prometheus/opensearch-exporter:
+    config:
+      scrape_configs:
+        - job_name: opensearch-exporter
+          scrape_interval: 30s
+          scrape_timeout: 25s
+          static_configs:
+            - targets: ["opensearch-exporter:9114"]
+          relabel_configs:
+            - target_label: service.name
+              replacement: opensearch-exporter
+
   # Scrape envoy's /stats/prometheus so ingress-level HTTP RPS/latency is
   # visible to Cortex. Envoy translates downstream gRPC failures (cart,
   # payment, ad, product-catalog — driven by flagd feature flags) into
@@ -204,15 +232,15 @@ service:
 
     # Metrics pipeline: OTLP + self-scrape + envoy scrape -> processing -> Cortex
     metrics:
-      receivers: [otlp, otlp/tls, prometheus/self, prometheus/envoy]
+      receivers: [otlp, otlp/tls, prometheus/self, prometheus/cortex, prometheus/opensearch-exporter, prometheus/envoy]
       processors: [resourcedetection, memory_limiter, batch]
-      exporters: [prometheusremotewrite/cortex, debug]
+      exporters: [prometheusremotewrite/cortex]
 
     # Logs pipeline: OTLP -> processing -> Data Prepper
     logs:
       receivers: [otlp, otlp/tls]
       processors: [resourcedetection, memory_limiter, transform, batch]
-      exporters: [otlp/opensearch, debug]
+      exporters: [otlp/opensearch]
 
   # Telemetry configuration for collector self-monitoring
   telemetry:

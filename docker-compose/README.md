@@ -214,13 +214,55 @@ The docker-compose.yml file mounts these configurations into the containers.
 ## Data Retention
 
 - **Logs, Traces and Evaluations**: Managed by ISM (Index State Management) policies. Indices roll over every 24 hours (or at 50GB) and are automatically deleted after `ISM_RETENTION_DAYS` (default: 7 days). Configure in `.env`.
-- **Metrics**: 15 days (configured via `PROMETHEUS_RETENTION` in `.env`)
+- **Date-named daily indices** written by senders outside the stack (`uxmapp_confidential-2026.12.14`, `ss4o_metrics-otel-…`): these cannot roll over, so each family gets a delete-only policy from `DAILY_INDEX_RETENTION` (`<prefix>*=<days>`, comma separated).
+- **Metrics**: 30 days (configured via `PROMETHEUS_RETENTION` in `.env`)
 
 To change OpenSearch index retention:
 ```env
 # .env — number of days to keep log/trace/service-map/evaluation indices (0 = never delete)
 ISM_RETENTION_DAYS=7
+# delete-only retention for daily indices
+DAILY_INDEX_RETENTION=uxmapp_confidential-*=30,uxmapp_sessiondata-*=30,ss4o_metrics-otel-*=60,otel-events-*=60
 ```
+
+The `opensearch-dashboards-init` job also attaches these policies to indices that already exist
+(ISM's `ism_template` only covers indices created after the policy). The first run after enabling
+or shortening a retention therefore deletes every index older than it. Preview that first:
+
+```bash
+docker compose run --rm --no-deps opensearch-dashboards-init \
+  sh -c "pip install -q requests pyyaml && python -u /init.py housekeeping --dry-run"
+```
+
+### Shard limit on a single node
+
+OpenSearch allows `cluster.max_shards_per_node` (1000) shards per node, unassigned replicas included.
+At the limit it refuses to create indices, so new daily indices are rejected and their data is lost,
+and Dashboards cannot create its saved-objects index during an upgrade. On a single-node cluster
+the init job therefore sets `number_of_replicas: 0` on existing indices and as the cluster default
+(`SINGLE_NODE_ZERO_REPLICAS=true`). The `OpenSearchShardsNearLimit` alert fires at 85%.
+
+## Per-host settings and updating a host
+
+Keep a host's own settings out of tracked files so that updating it stays a plain pull:
+
+- **`.env`**: only the values that must differ per host (passwords, API keys, `TLS_PUBLIC_HOSTNAMES`,
+  `TLS_PUBLIC_IPS`, `INCLUDE_COMPOSE_*` choices). `.env` is tracked, so never commit a host's copy.
+- **`docker-compose.override.yml`** (gitignored, loaded automatically by `docker compose`): service
+  changes such as OpenSearch heap and memory limit. Start from `docker-compose.override.example.yml`.
+
+Update a host:
+
+```bash
+cd /opt/observability-stack
+git stash push .env            # the host's secrets
+git pull
+git stash pop                  # resolve any conflict in .env by keeping the host's values
+docker compose config -q       # validates the merged configuration
+docker compose pull && docker compose up -d
+```
+
+Snapshot the host first, and check `docker compose ps` afterwards for containers that are not healthy.
 
 ## Resource Requirements
 
