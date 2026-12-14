@@ -325,3 +325,87 @@ class DataPrepperEvaluationTemplateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeOpenSearch:
+    """Answers the few GETs the rollover code makes and records every write."""
+
+    def __init__(self, write_index, policy_id=None, failed=False, has_setting=False, template=False):
+        self.write_index, self.policy_id, self.failed = write_index, policy_id, failed
+        self.has_setting, self.template, self.writes = has_setting, template, []
+
+    def __call__(self, method, path, dry_run=False, **kwargs):
+        if method != "GET":
+            self.writes.append((method, path, kwargs.get("json")))
+            if dry_run:
+                return None
+            body = {"rolled_over": True, "old_index": self.write_index, "new_index": "x-000002"}
+            return Mock(status_code=200, ok=True, json=Mock(return_value=body), text="")
+        alias = path.split("/")[1] if path.startswith("_alias/") else None
+        if alias:
+            body = {self.write_index: {"aliases": {alias: {"is_write_index": True}}}}
+        elif path.startswith("_template/"):
+            name = path.split("/")[1]
+            alias = name.replace("-rollover-alias", "")
+            if not self.template:
+                return Mock(status_code=404, json=Mock(return_value={}))
+            body = {name: {"index_patterns": [f"{alias}-*"], "settings": {"index": {"plugins": {
+                "index_state_management": {"rollover_alias": alias}}}}}}
+        elif "/_settings/" in path:
+            index = path.split("/")[0]
+            alias = index.rsplit("-", 1)[0]
+            body = {index: {"settings": {"index.plugins.index_state_management.rollover_alias": alias}
+                            if self.has_setting else {}}}
+        elif path.startswith("_plugins/_ism/explain/"):
+            index = path.rsplit("/", 1)[1]
+            body = {index: {"index.plugins.index_state_management.policy_id": self.policy_id,
+                            "action": {"failed": self.failed}}, "total_managed_indices": 0}
+        elif path.startswith("_plugins/_ism/policies/"):
+            body = {"policy": {"states": [{"transitions": [{"state_name": "delete",
+                                                            "conditions": {"min_index_age": "7d"}}]}]}}
+        else:
+            raise AssertionError(path)
+        return Mock(status_code=200, ok=True, json=Mock(return_value=body))
+
+
+class StackRolloverTests(unittest.TestCase):
+    PATH = INITIALIZER_PATHS[0]
+
+    def run_with(self, fake, func, dry_run):
+        module = load_initializer(self.PATH)
+        module.STACK_ROLLOVER_ALIASES = {"otel-v1-apm-span": "raw-span-policy"}
+        with patch.object(module, "_os", fake), patch("builtins.print"):
+            getattr(module, func)(dry_run)
+        return fake.writes
+
+    def test_adds_template_and_write_index_setting_but_never_attaches_or_deletes(self):
+        writes = self.run_with(FakeOpenSearch("otel-v1-apm-span-000001"), "ensure_rollover_aliases", False)
+        self.assertEqual([(m, p) for m, p, _ in writes], [
+            ("PUT", "_template/otel-v1-apm-span-rollover-alias"),
+            ("PUT", "otel-v1-apm-span-000001/_settings")])
+        self.assertEqual(writes[0][2]["settings"],
+                         {"index.plugins.index_state_management.rollover_alias": "otel-v1-apm-span"})
+
+    def test_nothing_to_do_when_already_set(self):
+        fake = FakeOpenSearch("otel-v1-apm-span-000002", "raw-span-policy", has_setting=True, template=True)
+        self.assertEqual(self.run_with(fake, "ensure_rollover_aliases", False), [])
+
+    def test_retries_a_failed_managed_write_index(self):
+        fake = FakeOpenSearch("otel-v1-apm-span-000001", "raw-span-policy", failed=True,
+                              has_setting=True, template=True)
+        self.assertEqual(self.run_with(fake, "ensure_rollover_aliases", False),
+                         [("POST", "_plugins/_ism/retry/otel-v1-apm-span-000001", None)])
+
+    def test_rollover_only_for_an_unmanaged_write_index(self):
+        unmanaged = FakeOpenSearch("otel-v1-apm-span-000001", has_setting=True, template=True)
+        self.assertEqual(self.run_with(unmanaged, "run_stack_rollover", False),
+                         [("POST", "otel-v1-apm-span/_rollover", None)])
+        managed = FakeOpenSearch("otel-v1-apm-span-000002", "raw-span-policy", has_setting=True, template=True)
+        self.assertEqual(self.run_with(managed, "run_stack_rollover", False), [])
+
+    def test_dry_run_sends_nothing(self):
+        fake = FakeOpenSearch("otel-v1-apm-span-000001")
+        writes = self.run_with(fake, "run_stack_rollover", True)
+        self.assertTrue(writes)  # recorded, but _os in dry-run returns None without sending
+        self.assertNotIn("DELETE", [m for m, _, _ in writes])
+        self.assertFalse([p for _, p, _ in writes if "_ism/add" in p or "_ism/remove" in p])

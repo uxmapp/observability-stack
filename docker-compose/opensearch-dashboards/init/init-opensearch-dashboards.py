@@ -124,6 +124,13 @@ def configure_ism_policies():
 #      policy that starts with rollover fails ("Missing rollover_alias") and never deletes
 #      -> DAILY_INDEX_RETENTION gives each listed family a delete-only policy, attached to existing
 #      indices too. THIS DELETES DATA: only families listed there, only indices older than the days given.
+#   3. Spans, logs and the service map are written through a write alias (Data Prepper's *-plain
+#      index types). Their policies start with rollover, which needs the index setting
+#      plugins.index_state_management.rollover_alias, and the plain types' templates do not set it, so
+#      every rollover failed and nothing was ever deleted -> a small template adds the setting to new
+#      indices and the current write index gets it too. Deletes nothing. A write index created before
+#      its policy existed is not managed at all; it is kept as it is and reported, and
+#      `python init.py rollover [--dry-run]` starts a new, managed write index next to it.
 # `python init.py housekeeping --dry-run` prints what would change, and what would be deleted, without
 # changing anything.
 DAILY_INDEX_RETENTION = os.getenv("DAILY_INDEX_RETENTION", "")
@@ -264,6 +271,97 @@ def ensure_single_node_replicas(dry_run):
             print(f"  ⚠️  {index}: {r.status_code} {r.text[:120]}")
 
 
+# write alias -> the ISM policy configure_ism_policies() gives its indices (ism_template)
+STACK_ROLLOVER_ALIASES = {
+    "otel-v1-apm-span": "raw-span-policy",
+    "logs-otel-v1": "logs-policy",
+    "otel-v2-apm-service-map": "otel-v2-apm-service-map-policy",
+}
+ROLLOVER_ALIAS_SETTING = "index.plugins.index_state_management.rollover_alias"
+
+
+def _write_index(alias):
+    """The write index behind alias, or None when the alias does not exist."""
+    resp = _os("GET", f"_alias/{alias}")
+    if resp.status_code != 200:
+        return None
+    indices = resp.json()
+    for index, info in indices.items():
+        if (info.get("aliases", {}).get(alias) or {}).get("is_write_index"):
+            return index
+    return next(iter(indices)) if len(indices) == 1 else None
+
+
+def rollover_alias_template(alias):
+    """Legacy template that only adds the rollover alias setting; it merges with Data Prepper's
+    template for the same pattern (higher order wins for this one setting)."""
+    return {"index_patterns": [f"{alias}-*"], "order": 10, "settings": {ROLLOVER_ALIAS_SETTING: alias}}
+
+
+def ensure_rollover_aliases(dry_run):
+    """Make rollover work for the stack's write aliases. Deletes nothing and attaches no policy."""
+    for alias, policy_id in STACK_ROLLOVER_ALIASES.items():
+        template_name = f"{alias}-rollover-alias"
+        wanted = rollover_alias_template(alias)
+        resp = _os("GET", f"_template/{template_name}")
+        current = resp.json().get(template_name) if resp.status_code == 200 else None
+        if not current or current.get("index_patterns") != wanted["index_patterns"] or \
+                (current.get("settings", {}).get("index", {}).get("plugins", {})
+                 .get("index_state_management", {}).get("rollover_alias")) != alias:
+            _os("PUT", f"_template/{template_name}", dry_run, json=wanted)
+            print(f"  {alias}: template {template_name} added")
+
+        index = _write_index(alias)
+        if index is None:
+            print(f"  {alias}: no write index yet")
+            continue
+        resp = _os("GET", f"{index}/_settings/{ROLLOVER_ALIAS_SETTING}?flat_settings=true")
+        has_setting = resp.status_code == 200 and \
+            resp.json().get(index, {}).get("settings", {}).get(ROLLOVER_ALIAS_SETTING) == alias
+        if not has_setting:
+            _os("PUT", f"{index}/_settings", dry_run, json={ROLLOVER_ALIAS_SETTING: alias})
+            print(f"  {alias}: rollover alias set on write index {index}")
+
+        managed = _explain(index).get(index, (None, False))
+        if managed[0] is None:
+            print(f"  ⚠️  {alias}: write index {index} is not managed by any policy, so it never rolls over "
+                  f"and is never deleted. It is kept; `init.py rollover` starts a new write index on {policy_id}.")
+        elif managed[1]:
+            _os("POST", f"_plugins/_ism/retry/{index}", dry_run)
+            print(f"  {alias}: retried the failed ISM action on {index}")
+
+
+def run_stack_rollover(dry_run=False):
+    """Roll each stack write alias whose write index is unmanaged over to a new index. The new index
+    gets its policy from the ism_template (rollover, then delete after ISM_RETENTION_DAYS); the old
+    one stays as it is, unmanaged, with all its data, and remains searchable through the same
+    index patterns. Run by hand; main() never does this."""
+    print(f"🔁 Rolling over unmanaged stack write indices{' (dry run)' if dry_run else ''}...")
+    try:
+        ensure_rollover_aliases(dry_run)
+        for alias, policy_id in STACK_ROLLOVER_ALIASES.items():
+            index = _write_index(alias)
+            if index is None or _explain(index).get(index, (None, False))[0] is not None:
+                continue
+            policy = _os("GET", f"_plugins/_ism/policies/{policy_id}")
+            if policy.status_code != 200:
+                print(f"  ⚠️  {alias}: policy {policy_id} does not exist; not rolling over")
+                continue
+            delete_after = [t["conditions"]["min_index_age"] for st in policy.json()["policy"]["states"]
+                            for t in st.get("transitions", []) if t.get("state_name") == "delete"]
+            print(f"  {alias}: {index} stays as it is (kept, unmanaged); new write index on {policy_id}, "
+                  f"deleted {('after ' + delete_after[0]) if delete_after else 'never'}")
+            resp = _os("POST", f"{alias}/_rollover", dry_run)
+            if resp is not None:
+                body = resp.json()
+                if resp.ok and body.get("rolled_over"):
+                    print(f"  ✅ {alias}: {body.get('old_index')} -> {body.get('new_index')}")
+                else:
+                    print(f"  ⚠️  {alias}: rollover {resp.status_code} {resp.text[:200]}")
+    except requests.exceptions.RequestException as e:
+        print(f"  ⚠️  rollover: {e}")
+
+
 def run_index_housekeeping(dry_run=False):
     print(f"🧹 Index housekeeping{' (dry run)' if dry_run else ''}...")
     try:
@@ -273,6 +371,7 @@ def run_index_housekeeping(dry_run=False):
         retention = []
     try:
         ensure_single_node_replicas(dry_run)
+        ensure_rollover_aliases(dry_run)
         for pattern, days in retention:
             policy_id = daily_policy_id(pattern)
             changed = _upsert_policy(policy_id, _daily_delete_policy(policy_id, pattern, days), dry_run)
@@ -2471,6 +2570,7 @@ if __name__ == "__main__":
     #   (default)      → main(): fast one-shot setup + immediate field warm
     #   refresh-loop   → periodic field refresh until indices populate
     #   housekeeping   → only the index housekeeping (add --dry-run to preview)
+    #   rollover       → roll unmanaged span/log/service-map write indices over (add --dry-run)
     #   evaluation-index → only the evaluation policy, template and write alias,
     #                      retried until OpenSearch accepts them (runs before Data Prepper)
     mode = sys.argv[1] if len(sys.argv) > 1 else "init"
@@ -2479,6 +2579,9 @@ if __name__ == "__main__":
     elif mode == "housekeeping":
         # housekeeping [--dry-run]: only the index housekeeping, e.g. to preview it on a live host
         run_index_housekeeping(dry_run="--dry-run" in sys.argv[2:])
+    elif mode == "rollover":
+        # rollover [--dry-run]: start a new, managed write index next to an unmanaged one (keeps the old)
+        run_stack_rollover(dry_run="--dry-run" in sys.argv[2:])
     elif mode == "evaluation-index":
         sys.exit(0 if run_evaluation_index_init() else 1)
     else:
