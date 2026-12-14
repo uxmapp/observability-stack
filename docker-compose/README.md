@@ -233,6 +233,25 @@ docker compose run --rm --no-deps opensearch-dashboards-init \
   sh -c "pip install -q requests pyyaml && python -u /init.py housekeeping --dry-run"
 ```
 
+### Spans, logs and service map that never roll over
+
+Data Prepper writes spans, logs and the service map through the write aliases `otel-v1-apm-span`,
+`logs-otel-v1` and `otel-v2-apm-service-map`. Their policies start with a rollover, which needs the
+index setting `plugins.index_state_management.rollover_alias`; Data Prepper's templates do not set
+it, so the init job adds a small `<alias>-rollover-alias` template and sets it on the current write
+index. This deletes nothing.
+
+A write index created before its policy existed (ISM's `ism_template` only covers new indices) is not
+managed at all: it grows forever and is never deleted. The init job only reports it. To start a new,
+managed write index next to it, run the rollover by hand. The old index is kept as it is, with all
+its data, and stays searchable; the new indices roll over daily and are deleted after
+`ISM_RETENTION_DAYS`:
+
+```bash
+docker compose run --rm --no-deps opensearch-dashboards-init \
+  sh -c "pip install -q requests pyyaml && python -u /init.py rollover --dry-run"   # then without --dry-run
+```
+
 ### Shard limit on a single node
 
 OpenSearch allows `cluster.max_shards_per_node` (1000) shards per node, unassigned replicas included.
