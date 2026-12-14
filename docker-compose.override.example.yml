@@ -1,0 +1,19 @@
+# Per-host overrides. Copy to docker-compose.override.yml (gitignored); `docker compose` loads it
+# automatically after docker-compose.yml and the included files. See docker-compose/README.md,
+# "Per-host settings and updating a host".
+services:
+  opensearch:
+    environment:
+      # Heap: about half of the container's memory limit. 1g is too small once external senders
+      # and search-heavy streams (Bento) share the node.
+      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  prometheus:
+    deploy:
+      resources:
+        limits:
+          memory: 2G

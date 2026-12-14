@@ -33,3 +33,5 @@ charts/*/charts/*.tgz
 
 # Terraform plan files
 *.plan
+# per-host settings (docs/host-overrides.md)
+docker-compose.override.yml
