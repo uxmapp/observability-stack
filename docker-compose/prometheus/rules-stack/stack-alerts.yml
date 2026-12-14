@@ -102,8 +102,8 @@ groups:
         annotations:
           summary: "OpenSearch at {{ $value | humanizePercentage }} of its shard limit"
           description: >-
-            At 100% OpenSearch refuses to create indices and new daily indices are lost. Check the
-            ISM policies (ISM_RETENTION_DAYS, DAILY_INDEX_RETENTION) and replicas on a single node.
+            At 100% OpenSearch refuses to create indices and new daily indices are lost. Check
+            replicas on a single node, ISM retention and cluster.max_shards_per_node.
 
       - alert: OpenSearchClusterRed
         expr: max(elasticsearch_cluster_health_status{color="red"}) == 1

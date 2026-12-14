@@ -467,7 +467,6 @@ services:
       - ALERTMANAGER_HOST=alertmanager
       - ALERTMANAGER_PORT=${ALERTMANAGER_PORT}
       - ISM_RETENTION_DAYS=${ISM_RETENTION_DAYS:-7}
-      - DAILY_INDEX_RETENTION=${DAILY_INDEX_RETENTION:-}
       - SINGLE_NODE_ZERO_REPLICAS=${SINGLE_NODE_ZERO_REPLICAS:-true}
     volumes:
       - ./docker-compose/opensearch-dashboards/init/init-opensearch-dashboards.py:/init.py
