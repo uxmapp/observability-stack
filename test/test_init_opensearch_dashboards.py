@@ -409,3 +409,37 @@ class StackRolloverTests(unittest.TestCase):
         self.assertTrue(writes)  # recorded, but _os in dry-run returns None without sending
         self.assertNotIn("DELETE", [m for m, _, _ in writes])
         self.assertFalse([p for _, p, _ in writes if "_ism/add" in p or "_ism/remove" in p])
+
+
+class SingleNodeReplicaTests(unittest.TestCase):
+    def run_with(self, persistent):
+        module = load_initializer(INITIALIZER_PATHS[0])
+        writes = []
+
+        def fake(method, path, dry_run=False, **kwargs):
+            if method != "GET":
+                writes.append((method, path, kwargs.get("json")))
+                return Mock(ok=True)
+            if path.startswith("_cat/nodes"):
+                return Mock(status_code=200, json=Mock(return_value=[{"name": "n1"}]))
+            if path.startswith("_cluster/settings"):
+                return Mock(status_code=200, json=Mock(return_value={"persistent": persistent}))
+            return Mock(status_code=200, json=Mock(return_value=[]))
+
+        with patch.object(module, "_os", fake), patch("builtins.print"):
+            module.ensure_single_node_replicas(False)
+        return writes
+
+    def test_sets_cluster_default_and_ism_history_replicas(self):
+        self.assertEqual(self.run_with({}), [("PUT", "_cluster/settings", {"persistent": {
+            "cluster.default_number_of_replicas": 0,
+            "plugins.index_state_management.history.number_of_replicas": 0}})])
+
+    def test_only_the_missing_setting(self):
+        self.assertEqual(self.run_with({"cluster.default_number_of_replicas": "0"}), [(
+            "PUT", "_cluster/settings",
+            {"persistent": {"plugins.index_state_management.history.number_of_replicas": 0}})])
+
+    def test_nothing_when_both_set(self):
+        self.assertEqual(self.run_with({"cluster.default_number_of_replicas": "0",
+                                        "plugins.index_state_management.history.number_of_replicas": "0"}), [])
