@@ -210,17 +210,32 @@ run_once() {
   [ "$changed" = 1 ] && log "certificates updated" || log "certificates up to date"
 }
 
+# Seconds until the next check: short while a Let's Encrypt certificate is still awaited.
+next_check_interval() {
+  if [ "$OSD_MODE" = letsencrypt ]; then
+    host=$(echo "$PUBLIC_HOSTNAMES" | cut -d, -f1)
+    if [ -n "$host" ] && [ ! -s "$CERTS_DIR/letsencrypt/live/$host/fullchain.pem" ]; then
+      echo "${TLS_FIRST_CERT_INTERVAL:-60}"
+      return
+    fi
+  fi
+  echo "${TLS_CHECK_INTERVAL:-3600}"
+}
+
 case "${1:-once}" in
   once)
     run_once
     ;;
   loop)
-    # long-running mode for the certs service: check on start, then every TLS_CHECK_INTERVAL
+    # long-running mode for the certs service: check on start, then every TLS_CHECK_INTERVAL.
+    # While Dashboards still serves the temporary certificate waiting for certbot's first Let's
+    # Encrypt certificate, check every TLS_FIRST_CERT_INTERVAL instead, so it is installed within a
+    # minute of being issued rather than up to an hour later.
     rm -f "$CERTS_DIR/.ready"
     run_once
     touch "$CERTS_DIR/.ready"
-    while sleep "${TLS_CHECK_INTERVAL:-3600}"; do
-      run_once || log "WARNING: check failed, retrying in ${TLS_CHECK_INTERVAL:-3600}s"
+    while sleep "$(next_check_interval)"; do
+      run_once || log "WARNING: check failed, retrying in $(next_check_interval)s"
     done
     ;;
   *)

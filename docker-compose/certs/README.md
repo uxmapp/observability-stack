@@ -83,7 +83,9 @@ certificates without a full restart.
       - Set `LETSENCRYPT_DNS_PROJECT` when the zone is in another project.
     - `letsencrypt-http`: HTTP-01 challenge. Port 80 (`LETSENCRYPT_HTTP_PORT`) must be free on the
       host and reachable from the internet.
-  - Until the first certificate arrives, Dashboards serves a private-CA certificate.
+  - Until the first certificate arrives, Dashboards serves a private-CA certificate. The `certs`
+    service checks for it every `TLS_FIRST_CERT_INTERVAL` seconds (default 60) and installs it
+    within a minute of certbot obtaining it.
   - Certbot renews twice a day when a certificate is within 30 days of expiry. The `certs` service
     copies the result into place and Dashboards restarts. Certificates live in `certs/letsencrypt/`.
 
