@@ -9,7 +9,7 @@ input:
 pipeline:
   processors:
     - http:
-        url: ${OPENSEARCH_PROTOCOL}://${OPENSEARCH_HOST}:${OPENSEARCH_PORT}/uxmapp_confidential-*/_search
+        url: ${OPENSEARCH_PROTOCOL}://${OPENSEARCH_HOST}:${OPENSEARCH_PORT}/uxmapp_confidential-*/_search?pre_filter_shard_size=1&ignore_unavailable=true
         verb: POST
         timeout: 30s
 
