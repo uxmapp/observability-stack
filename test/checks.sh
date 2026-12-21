@@ -9,8 +9,11 @@ set -euo pipefail
 # data source (dataSourceId), instead of hitting localhost:9200 directly. This
 # exercises the configured OSD_DATASOURCE_ENDPOINT, so a misconfigured endpoint
 # fails the test.
-OSD_URL="http://localhost:${OPENSEARCH_DASHBOARDS_PORT}"
-OSD_CURL_OPTS=(-s -u "${OPENSEARCH_USER}:${OPENSEARCH_PASSWORD}" -H "osd-xsrf: true")
+OSD_URL="${OPENSEARCH_DASHBOARDS_PROTOCOL:-https}://localhost:${OPENSEARCH_DASHBOARDS_PORT}"
+# -k: the Dashboards certificate may be from Let's Encrypt or a custom CA, not valid for localhost
+OSD_CURL_OPTS=(-s -k -u "${OPENSEARCH_USER}:${OPENSEARCH_PASSWORD}" -H "osd-xsrf: true")
+# The host's OTLP ports forward to the collector's TLS receiver unless .env points them at 4318
+if [[ "${OTEL_COLLECTOR_HTTP_TARGET_PORT:-14318}" == 4318 ]]; then OTLP_SCHEME=http; else OTLP_SCHEME=https; fi
 HEALTH_CHECK_RETRIES="${HEALTH_CHECK_RETRIES:-30}"
 # Separate, larger budget than HEALTH_CHECK_RETRIES: the local_cluster data
 # source is seeded by the one-shot opensearch-dashboards-init container, which
@@ -69,7 +72,7 @@ retry_check() {
   shift 3
   local status
   for i in $(seq 1 "$max"); do
-    status=$(curl -s -o /dev/null -w "%{http_code}" "$@") && true
+    status=$(curl -s -k -o /dev/null -w "%{http_code}" "$@") && true
     [[ "$status" == "$expected" ]] && return 0
     [[ "$i" -eq "$max" ]] && { echo "FAIL: $label not ready after ${max}s (last status: $status)"; exit 1; }
     sleep 1
@@ -82,7 +85,7 @@ run_checks() {
   # console proxy rather than hitting OpenSearch directly.
   retry_check "OpenSearch Dashboards" "$HEALTH_CHECK_RETRIES" "200" \
     -u "${OPENSEARCH_USER}:${OPENSEARCH_PASSWORD}" \
-    "http://localhost:${OPENSEARCH_DASHBOARDS_PORT}/api/status"
+    "${OSD_URL}/api/status"
   echo "  OpenSearch Dashboards: OK"
 
   echo "==> Resolving local_cluster data source..."
@@ -97,7 +100,7 @@ run_checks() {
 
   echo "==> Checking OTel Collector is accepting OTLP..."
   retry_check "OTel Collector" "$HEALTH_CHECK_RETRIES" "200" \
-    "http://localhost:${OTEL_COLLECTOR_PORT_HTTP}/v1/traces" \
+    "${OTLP_SCHEME}://localhost:${OTEL_COLLECTOR_PORT_HTTP}/v1/traces" \
     -H "Content-Type: application/json" \
     -d '{"resourceSpans":[]}'
   echo "  OTel Collector OTLP HTTP: OK"
@@ -110,7 +113,7 @@ run_checks() {
   echo "  Prometheus: OK"
 
   echo "==> Sending test trace through OTel Collector..."
-  trace_response=$(curl -s -w "\n%{http_code}" "http://localhost:${OTEL_COLLECTOR_PORT_HTTP}/v1/traces" \
+  trace_response=$(curl -s -k -w "\n%{http_code}" "${OTLP_SCHEME}://localhost:${OTEL_COLLECTOR_PORT_HTTP}/v1/traces" \
     -H "Content-Type: application/json" \
     -d '{
       "resourceSpans": [{

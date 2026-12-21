@@ -58,7 +58,7 @@ To run the installer locally (e.g. after cloning):
 
 | Service | URL | Credentials |
 |---------|-----|-------------|
-| **OpenSearch Dashboards** | http://localhost:5601 | admin / My_password_123!@# |
+| **OpenSearch Dashboards** | https://localhost:5601 | admin / My_password_123!@# |
 | **Prometheus** | http://localhost:9090 | (none) |
 | **OpenSearch API** | https://localhost:9200 | admin / My_password_123!@# |
 
@@ -88,7 +88,7 @@ docker compose up -d
 This starts all services including example services (multi-agent travel planner, weather-agent, events-agent, and canary) that generate sample telemetry data.
 
 ### 3️⃣ View your Logs and Traces in OpenSearch Dashboards 
-**👉 Navigate to http://localhost:5601**    
+**👉 Navigate to https://localhost:5601**    
 Username and password can be retrieved from .env file:   
 ```bash
 grep -E '^OPENSEARCH_(USER|PASSWORD)=' .env
@@ -174,17 +174,24 @@ The OTel Collector exposes two OTLP endpoints — choose the one that matches yo
 
 | Port | Protocol | Endpoint | Used By |
 |------|----------|----------|---------|
-| **4317** | gRPC | `http://localhost:4317` | OpenTelemetry SDK (default), most language SDKs |
-| **4318** | HTTP/protobuf | `http://localhost:4318` | Strands SDK (`setup_otlp_exporter()`), HTTP-based exporters |
+| **4317** | gRPC | `https://localhost:4317` | OpenTelemetry SDK (default), most language SDKs |
+| **4318** | HTTP/protobuf | `https://localhost:4318` | Strands SDK (`setup_otlp_exporter()`), HTTP-based exporters |
 
+Both ports use TLS with the stack's private CA (see [TLS certificates](docker-compose/certs/README.md)).
 Configure via environment variables:
 ```bash
+# The stack's CA, so the exporter trusts the collector's certificate
+export OTEL_EXPORTER_OTLP_CERTIFICATE="$PWD/certs/clients/root-ca.pem"
+
 # For gRPC-based exporters (OpenTelemetry SDK default)
-export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4317"
+export OTEL_EXPORTER_OTLP_ENDPOINT="https://localhost:4317"
 
 # For HTTP/protobuf exporters (Strands SDK, OTLP HTTP exporters)
-export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318"
+export OTEL_EXPORTER_OTLP_ENDPOINT="https://localhost:4318"
 ```
+
+Containers on the stack's compose network (the example agents, the OTel Demo) keep sending plaintext
+to `http://otel-collector:4317` / `:4318`.
 
 > **Note:** The Strands Agents SDK's `StrandsTelemetry().setup_otlp_exporter()` uses HTTP/protobuf, which requires **port 4318**. Using port 4317 with Strands will silently fail. When using `OTLPSpanExporter` directly with gRPC (as in the examples below), use **port 4317**.
 
@@ -289,13 +296,17 @@ docker compose ps
 
 | Port | Service | Protocol | Description |
 |------|---------|----------|-------------|
-| **4317** | OTel Collector | gRPC | OTLP gRPC receiver — used by most OpenTelemetry SDKs |
-| **4318** | OTel Collector | HTTP | OTLP HTTP receiver — used by Strands SDK, browser-based exporters |
-| **5601** | OpenSearch Dashboards | HTTP | Web UI for logs, traces, dashboards, and Alert Manager |
+| **4317** | OTel Collector | gRPC + TLS | OTLP gRPC receiver — used by most OpenTelemetry SDKs |
+| **4318** | OTel Collector | HTTPS | OTLP HTTP receiver — used by Strands SDK, browser-based exporters |
+| **5601** | OpenSearch Dashboards | HTTPS | Web UI for logs, traces, dashboards, and Alert Manager |
 | **9090** | Prometheus (Cortex) | HTTP | PromQL query API (`/prometheus/...`) and Ruler admin API (`/api/v1/rules/...`) |
 | **9093** | Alertmanager | HTTP | Alert routing UI and API for Cortex-side PromQL alerts |
-| **9200** | OpenSearch | HTTPS | REST API (self-signed cert, use `curl -k`) |
-| **21890** | Data Prepper | gRPC | Internal OTLP receiver (from OTel Collector) |
+| **9200** | OpenSearch | HTTPS | REST API (private CA: `curl --cacert certs/clients/root-ca.pem`) |
+| **21890** | Data Prepper | gRPC + TLS | Internal OTLP receiver (from OTel Collector) |
+
+Certificates for 4317, 4318, 5601, 9200 and 21890 are created and renewed by the `certs` service.
+See [TLS certificates](docker-compose/certs/README.md) for public hostnames, Let's Encrypt or your own
+certificate on Dashboards, renewal and hot reload.
 
 When example services are enabled:
 
@@ -383,7 +394,7 @@ The interactive installer prompts "Customize OpenSearch credentials?" — enter 
    docker compose up -d
    ```
 
-**How it works:** `.env` is the single source of truth for credentials. OpenSearch, Dashboards, and the init script read from `.env` via environment variables. Data Prepper uses a [template](docker-compose/data-prepper/pipelines.template.yaml) with `OPENSEARCH_USER`/`OPENSEARCH_PASSWORD` placeholders that are injected via `sed` at container startup — no manual config edits needed. OpenSearch uses HTTPS with self-signed certificates, so use `-k` flag with curl commands.
+**How it works:** `.env` is the single source of truth for credentials. OpenSearch, Dashboards, and the init script read from `.env` via environment variables. Data Prepper uses a [template](docker-compose/data-prepper/pipelines.template.yaml) with `OPENSEARCH_USER`/`OPENSEARCH_PASSWORD` placeholders that are injected via `sed` at container startup — no manual config edits needed. OpenSearch uses HTTPS with certificates from the stack's private CA, so pass `--cacert certs/clients/root-ca.pem` to curl (see [TLS certificates](docker-compose/certs/README.md)).
 
 ## Resource Requirements
 
@@ -421,7 +432,7 @@ finch stats --no-stream
 
 - **Authentication**: Enable OpenSearch security plugin and configure user authentication
 - **Authorization**: Implement role-based access control (RBAC)
-- **Encryption**: Enable TLS/SSL for all HTTP endpoints and encrypt data at rest
+- **Encryption**: TLS is on for every published endpoint ([TLS certificates](docker-compose/certs/README.md)); set `TLS_PUBLIC_HOSTNAMES`, distribute `certs/clients/root-ca.pem`, and encrypt data at rest
 - **Network Security**: Implement network policies, firewalls, and limit exposed ports
 - **Secrets Management**: Use secure secret storage instead of default passwords
 
@@ -472,7 +483,7 @@ docker compose logs data-prepper
 
 Verify OpenSearch indices:
 ```bash
-curl -k -u admin:My_password_123!@# https://localhost:9200/_cat/indices?v
+curl --cacert certs/clients/root-ca.pem -u admin:My_password_123!@# https://localhost:9200/_cat/indices?v
 ```
 
 ### Performance Issues

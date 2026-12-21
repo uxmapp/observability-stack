@@ -17,6 +17,29 @@ receivers:
             - "http://*"
             - "https://*"
 
+  # Same OTLP receiver with TLS, for senders outside this host. The host's 4317/4318 forward here
+  # (OTEL_COLLECTOR_GRPC_TARGET_PORT / _HTTP_TARGET_PORT in .env); containers on the compose network
+  # keep using the plaintext receiver above. Renewed certificates are re-read every
+  # OTEL_TLS_RELOAD_INTERVAL (default 1h, see docker-compose.yml).
+  otlp/tls:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:14317
+        tls:
+          cert_file: /etc/otelcol-certs/cert.pem
+          key_file: /etc/otelcol-certs/key.pem
+          reload_interval: ${env:OTEL_TLS_RELOAD_INTERVAL}
+      http:
+        endpoint: 0.0.0.0:14318
+        tls:
+          cert_file: /etc/otelcol-certs/cert.pem
+          key_file: /etc/otelcol-certs/key.pem
+          reload_interval: ${env:OTEL_TLS_RELOAD_INTERVAL}
+        cors:
+          allowed_origins:
+            - "http://*"
+            - "https://*"
+
   # Self-scrape: pulls the collector's own process and pipeline metrics
   # from the Prometheus endpoint exposed on :8888 (see service.telemetry
   # section below) so otelcol_* series land in Cortex. The base-stack
@@ -153,9 +176,9 @@ exporters:
   # OTLP exporter sends logs and traces to Data Prepper
   otlp/opensearch:
     endpoint: "data-prepper:21890"
+    # Data Prepper serves OTLP with a certificate from the stack's private CA
     tls:
-      insecure: true
-      insecure_skip_verify: true
+      ca_file: /etc/otelcol-certs/root-ca.pem
 
   # Prometheus remote-write exporter sends metrics to Cortex.
   # resource_to_telemetry_conversion promotes OTel resource attributes
@@ -175,19 +198,19 @@ service:
   pipelines:
     # Traces pipeline: OTLP -> processing -> Data Prepper
     traces:
-      receivers: [otlp]
+      receivers: [otlp, otlp/tls]
       processors: [resourcedetection, memory_limiter, gen_ai_normalizer, transform, batch]
       exporters: [otlp/opensearch, debug]
 
     # Metrics pipeline: OTLP + self-scrape + envoy scrape -> processing -> Cortex
     metrics:
-      receivers: [otlp, prometheus/self, prometheus/envoy]
+      receivers: [otlp, otlp/tls, prometheus/self, prometheus/envoy]
       processors: [resourcedetection, memory_limiter, batch]
       exporters: [prometheusremotewrite/cortex, debug]
 
     # Logs pipeline: OTLP -> processing -> Data Prepper
     logs:
-      receivers: [otlp]
+      receivers: [otlp, otlp/tls]
       processors: [resourcedetection, memory_limiter, transform, batch]
       exporters: [otlp/opensearch, debug]
 

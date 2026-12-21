@@ -30,9 +30,24 @@ services:
       # Initial admin password (required for OpenSearch 2.12+)
       - "OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_PASSWORD}"
       - plugins.query.datasources.encryption.masterkey=BTqK4Ytdz67La1kShIKV3Pu9
+      # TLS from the certs service (docker-compose/certs/README.md). These override the demo-certificate settings the
+      # image's installer writes to opensearch.yml; the installer still sets the admin password.
+      # Transport (node-to-node) and REST (:9200) both use the stack's private CA.
+      - plugins.security.ssl.transport.pemcert_filepath=certs/node.pem
+      - plugins.security.ssl.transport.pemkey_filepath=certs/node-key.pem
+      - plugins.security.ssl.transport.pemtrustedcas_filepath=certs/root-ca.pem
+      - plugins.security.ssl.http.enabled=true
+      - plugins.security.ssl.http.pemcert_filepath=certs/http.pem
+      - plugins.security.ssl.http.pemkey_filepath=certs/http-key.pem
+      - plugins.security.ssl.http.pemtrustedcas_filepath=certs/root-ca.pem
+      - plugins.security.nodes_dn=CN=opensearch-node
+      - plugins.security.authcz.admin_dn=CN=opensearch-admin
+      # Renewed certificates are picked up without a restart (same names required, see docker-compose/certs/README.md)
+      - plugins.security.ssl.certificates_hot_reload.enabled=true
     volumes:
       # Persist data across container restarts
       - opensearch-data:/usr/share/opensearch/data
+      - ${TLS_CERTS_DIR:-./certs}/opensearch:/usr/share/opensearch/config/certs:ro
     ports:
       # REST API endpoint
       - "${OPENSEARCH_PORT}:9200"
@@ -41,6 +56,9 @@ services:
     networks:
       - observability-stack-network
     restart: unless-stopped
+    depends_on:
+      certs:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -53,7 +71,7 @@ services:
         soft: 65536
         hard: 65536
     healthcheck:
-      test: curl -s -k -u '${OPENSEARCH_USER}':'${OPENSEARCH_PASSWORD}' ${OPENSEARCH_PROTOCOL}://localhost:9200/_cluster/health | grep -E '"status":"(green|yellow)"'
+      test: curl -s --cacert /usr/share/opensearch/config/certs/root-ca.pem -u '${OPENSEARCH_USER}':'${OPENSEARCH_PASSWORD}' ${OPENSEARCH_PROTOCOL}://localhost:9200/_cluster/health | grep -E '"status":"(green|yellow)"'
       start_period: 120s
       interval: 5s
       timeout: 10s

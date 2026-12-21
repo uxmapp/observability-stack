@@ -11,6 +11,8 @@ dist
 build
 .DS_Store
 .env
+# generated TLS material, including the private CA key (docker-compose/certs/README.md)
+/certs/
 charts/observability-stack/charts/
 charts/observability-stack/Chart.lock
 

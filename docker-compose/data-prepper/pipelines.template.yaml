@@ -9,8 +9,10 @@ otlp-pipeline:
     otlp:
       # Listen on port 21890 for gRPC connections from OpenTelemetry Collector
       port: 21890
-      # Disable SSL for development
-      ssl: false
+      # TLS with the stack's private CA (certs/otlp, shared with the collector; docker-compose/certs/README.md)
+      ssl: true
+      ssl_certificate_file: /usr/share/data-prepper/certs/cert.pem
+      ssl_key_file: /usr/share/data-prepper/certs/key.pem
   # Route telemetry by signal type
   route:
     # GenAI evaluation results (OTel log events named gen_ai.evaluation.result) go only to
@@ -54,8 +56,8 @@ otel-logs-pipeline:
         hosts: ["OPENSEARCH_PROTOCOL://OPENSEARCH_HOST:OPENSEARCH_PORT"]
         username: OPENSEARCH_USER
         password: OPENSEARCH_PASSWORD
-        # Disable SSL verification for development
-        insecure: true
+        # Verify OpenSearch against the stack's private CA (plus public CAs)
+        cert: /usr/share/data-prepper/certs/ca-bundle.pem
         # Use log analytics index type for automatic index management
         index_type: log-analytics-plain
 
@@ -83,7 +85,7 @@ otel-evaluations-pipeline:
         hosts: ["OPENSEARCH_PROTOCOL://OPENSEARCH_HOST:OPENSEARCH_PORT"]
         username: OPENSEARCH_USER
         password: OPENSEARCH_PASSWORD
-        insecure: true
+        cert: /usr/share/data-prepper/certs/ca-bundle.pem
         index_type: custom
         index: otel-v1-genai-evaluation
         template_type: index-template
@@ -431,7 +433,7 @@ traces-raw-pipeline:
         hosts: ["OPENSEARCH_PROTOCOL://OPENSEARCH_HOST:OPENSEARCH_PORT"]
         username: OPENSEARCH_USER
         password: OPENSEARCH_PASSWORD
-        insecure: true
+        cert: /usr/share/data-prepper/certs/ca-bundle.pem
         # Use trace analytics index type for automatic index management
         index_type: trace-analytics-plain-raw
 
@@ -459,7 +461,7 @@ service-map-pipeline:
         password: OPENSEARCH_PASSWORD
         index_type: otel-v2-apm-service-map
         routes: [otel_apm_service_map_route]
-        insecure: true
+        cert: /usr/share/data-prepper/certs/ca-bundle.pem
     # Fan out service-derived RED metrics to a dedicated pipeline that strips
     # the per-event randomKey UUID before Cortex rejects it for cardinality.
     - pipeline:
