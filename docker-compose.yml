@@ -50,6 +50,7 @@ services:
       - TLS_LEAF_DAYS=${TLS_LEAF_DAYS:-825}
       - TLS_RENEW_BEFORE_DAYS=${TLS_RENEW_BEFORE_DAYS:-30}
       - TLS_CHECK_INTERVAL=${TLS_CHECK_INTERVAL:-3600}
+      - TLS_FIRST_CERT_INTERVAL=${TLS_FIRST_CERT_INTERVAL:-60}
     networks:
       - observability-stack-network
     restart: unless-stopped
