@@ -282,6 +282,28 @@ docker compose run --rm --no-deps opensearch-dashboards-init \
   sh -c "pip install -q requests pyyaml && python -u /init.py housekeeping --dry-run"
 ```
 
+## uxmapp OpenSearch objects (uxmapp-init)
+
+Our own templates, pipelines and ISM policies live as JSON files in
+`docker-compose/opensearch-dashboards/init/uxmapp/`, one object per file, named after the object:
+
+| Folder | Installed with | Now |
+|---|---|---|
+| `component_templates/` | `PUT _component_template/<name>` | `otel-derived-source@mappings`, `semconv-resource-to-ecs-derived-source@mappings` |
+| `index_templates/` | `PUT _index_template/<name>` | `uxmapp_metrics` (data stream, derived source, built from the two components) |
+| `ingest_pipelines/` | `PUT _ingest/pipeline/<name>` | `warranty_summary_pipeline` |
+| `ism_policies/` | `PUT _plugins/_ism/policies/<name>` | `uxmapp_metrics_lifecycle` (rollover 7d/50GB, delete 90d after rollover), `security_auditlog_workflow` (delete after 7d) |
+
+The `uxmapp-init` service runs `init-uxmapp.py` on every `docker compose up`, so new and upgraded
+servers get the same objects. It writes an object only when it is missing or differs from its file,
+deletes nothing, and attaches no policy to existing indices (`ism_template` covers new indices only).
+To add an object, export it from a server that has it right and drop the JSON in the matching folder
+(without server-side fields such as `last_updated_time`). Preview:
+
+```bash
+docker compose run --rm --no-deps uxmapp-init sh -c "pip install -q requests && python -u /init-uxmapp.py --dry-run"
+```
+
 ## Per-host settings and updating a host
 
 Keep a host's own settings out of tracked files so that updating it stays a plain pull:

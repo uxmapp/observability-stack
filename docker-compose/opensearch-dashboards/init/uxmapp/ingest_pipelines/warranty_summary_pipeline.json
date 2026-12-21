@@ -1,0 +1,34 @@
+{
+  "description": "Transforms and routes raw warranty documents into an endpoint summary layout",
+  "processors": [
+    {
+      "set": {
+        "description": "Route document to the target endpoints index",
+        "field": "_index",
+        "value": "uxmapp-endpoints"
+      }
+    },
+    {
+      "set": {
+        "description": "Set the document ID using the agent.id field value",
+        "field": "_id",
+        "value": "{{agent.id}}"
+      }
+    },
+    {
+      "script": {
+        "description": "Change operation to upsert and selectively merge new fields into the existing document",
+        "source": "\n          // Force OpenSearch to run a partial update/upsert instead of a full document replacement\n          ctx.op = \"upsert\";\n          \n          // Create a temporary map to hold the flattened fields to add or update\n          def updates = [:];\n          if (ctx.warranty != null) {\n            if (ctx.warranty.vendor != null) updates['warranty_vendor'] = ctx.warranty.vendor;\n            if (ctx.warranty.expiry_date != null) updates['warranty_expiry'] = ctx.warranty.expiry_date;\n            if (ctx.warranty.status != null) updates['warranty_status'] = ctx.warranty.status;\n          }\n          \n          // If the document already exists, merge the new updates map directly into the existing fields\n          if (ctx._source != null) {\n            ctx._source.putAll(updates);\n          } else {\n            // If it is a brand new document, initialize it with the update fields directly\n            ctx.putAll(updates);\n          }\n        "
+      }
+    },
+    {
+      "remove": {
+        "description": "Strip the original nested structures to keep the summary clean",
+        "field": [
+          "agent"
+        ],
+        "ignore_missing": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "index_patterns": [
+    "uxmapp_metrics*"
+  ],
+  "template": {
+    "settings": {
+      "index": {
+        "derived_source": {
+          "enabled": "true"
+        }
+      }
+    }
+  },
+  "composed_of": [
+    "otel-derived-source@mappings",
+    "semconv-resource-to-ecs-derived-source@mappings"
+  ],
+  "priority": 0,
+  "_meta": {
+    "flow": "components"
+  },
+  "data_stream": {
+    "timestamp_field": {
+      "name": "@timestamp"
+    }
+  }
+}

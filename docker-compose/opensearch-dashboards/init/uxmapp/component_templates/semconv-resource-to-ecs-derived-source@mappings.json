@@ -1,0 +1,112 @@
+{
+  "template": {
+    "mappings": {
+      "properties": {
+        "resource": {
+          "type": "object",
+          "properties": {
+            "attributes": {
+              "dynamic": true,
+              "type": "object",
+              "properties": {
+                "k8s.container.name": {
+                  "type": "keyword"
+                },
+                "k8s.namespace.name": {
+                  "type": "keyword"
+                },
+                "k8s.cluster.name": {
+                  "type": "keyword"
+                },
+                "k8s.cronjob.name": {
+                  "type": "keyword"
+                },
+                "k8s.pod.uid": {
+                  "type": "keyword"
+                },
+                "k8s.statefulset.name": {
+                  "type": "keyword"
+                },
+                "process.runtime.version": {
+                  "type": "keyword"
+                },
+                "os.type": {
+                  "type": "keyword"
+                },
+                "os.version": {
+                  "type": "keyword"
+                },
+                "telemetry.sdk.language": {
+                  "type": "keyword"
+                },
+                "process.runtime.name": {
+                  "type": "keyword"
+                },
+                "service.instance.id": {
+                  "type": "keyword"
+                },
+                "k8s.pod.name": {
+                  "type": "keyword"
+                },
+                "os.description": {
+                  "type": "keyword"
+                },
+                "host.arch": {
+                  "type": "keyword"
+                },
+                "k8s.deployment.name": {
+                  "type": "keyword"
+                },
+                "os.name": {
+                  "type": "keyword"
+                },
+                "host.name": {
+                  "type": "keyword"
+                },
+                "k8s.node.uid": {
+                  "type": "keyword"
+                },
+                "cloud.platform": {
+                  "type": "keyword"
+                },
+                "k8s.daemonset.name": {
+                  "type": "keyword"
+                },
+                "deployment.environment": {
+                  "type": "keyword"
+                },
+                "k8s.replicaset.name": {
+                  "type": "keyword"
+                },
+                "process.user.name": {
+                  "type": "keyword"
+                },
+                "process.name": {
+                  "type": "keyword"
+                },
+                "k8s.job.name": {
+                  "type": "keyword"
+                },
+                "k8s.node.name": {
+                  "type": "keyword"
+                },
+                "k8s.node.hostname": {
+                  "type": "keyword"
+                },
+                "process.executable.path": {
+                  "type": "keyword"
+                },
+                "container.image.tags": {
+                  "type": "keyword"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "_meta": {
+    "description": "derived_source dont support ignore_above or aliases."
+  }
+}
