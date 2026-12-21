@@ -1,0 +1,110 @@
+{
+  "template": {
+    "mappings": {
+      "dynamic": false,
+      "dynamic_templates": [
+        {
+          "complex_attributes": {
+            "path_match": [
+              "resource.attributes.*",
+              "scope.attributes.*",
+              "attributes.*"
+            ],
+            "path_unmatch": [
+              "*.geo.location"
+            ],
+            "mapping": {
+              "type": "flattened"
+            },
+            "match_mapping_type": "object"
+          }
+        },
+        {
+          "attributes_strings": {
+            "path_match": [
+              "resource.attributes.*",
+              "scope.attributes.*",
+              "attributes.*"
+            ],
+            "mapping": {
+              "ignore_above": 8191,
+              "type": "keyword"
+            },
+            "match_mapping_type": "string"
+          }
+        }
+      ],
+      "date_detection": false,
+      "properties": {
+        "unit": {
+          "type": "keyword"
+        },
+        "@timestamp": {
+          "type": "date"
+        },
+        "dropped_attributes_count": {
+          "type": "long"
+        },
+        "start_timestamp": {
+          "type": "date"
+        },
+        "resource": {
+          "type": "object",
+          "properties": {
+            "dropped_attributes_count": {
+              "type": "long"
+            },
+            "schema_url": {
+              "type": "keyword"
+            },
+            "attributes": {
+              "dynamic": true,
+              "type": "object"
+            }
+          }
+        },
+        "data_stream.namespace": {
+          "type": "keyword"
+        },
+        "data_stream.dataset": {
+          "type": "keyword"
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "dropped_attributes_count": {
+              "type": "long"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "schema_url": {
+              "type": "keyword"
+            },
+            "attributes": {
+              "dynamic": true,
+              "type": "object"
+            },
+            "version": {
+              "type": "keyword"
+            }
+          }
+        },
+        "attributes": {
+          "dynamic": true,
+          "type": "object"
+        },
+        "metrics": {
+          "dynamic": true,
+          "type": "object"
+        },
+        "data_stream.type": {
+          "type": "keyword"
+        }
+      }
+    }
+  },
+  "_meta": {
+    "description": "derived_source dont support ignore_above or aliases."
+  }
+}

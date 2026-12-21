@@ -487,6 +487,28 @@ services:
     restart: "no"
     logging: *logging
 
+  # uxmapp's own OpenSearch objects (component and index templates, ingest pipelines, ISM policies)
+  # from docker-compose/opensearch-dashboards/init/uxmapp/. One-shot on every `up`: writes only what is
+  # missing or changed, deletes nothing, attaches no policy to existing indices. Waits for OpenSearch
+  # itself, like the init above (no depends_on, see the field-refresh note below).
+  uxmapp-init:
+    image: python:3.11-alpine
+    container_name: uxmapp-init
+    command: sh -c "pip install -q requests && python -u /init-uxmapp.py"
+    environment:
+      - OPENSEARCH_USER=${OPENSEARCH_USER}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
+      - OPENSEARCH_HOST=${OPENSEARCH_HOST}
+      - OPENSEARCH_PORT=${OPENSEARCH_PORT}
+      - OPENSEARCH_PROTOCOL=${OPENSEARCH_PROTOCOL}
+    volumes:
+      - ./docker-compose/opensearch-dashboards/init/init-uxmapp.py:/init-uxmapp.py:ro
+      - ./docker-compose/opensearch-dashboards/init/uxmapp:/config/uxmapp:ro
+    networks:
+      - observability-stack-network
+    restart: "no"
+    logging: *logging
+
   # Field-refresh backstop - populates index-pattern field lists as indices
   # fill with data. Runs as a separate long-lived process (up to ~1 hour) so it
   # never blocks the one-shot init above. Index patterns created on a fresh

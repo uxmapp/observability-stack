@@ -1,0 +1,56 @@
+{
+  "policy": {
+    "description": "Automatic rollover after 7 days or 50GB, retention 90 days after rollover",
+    "default_state": "hot",
+    "states": [
+      {
+        "name": "hot",
+        "actions": [
+          {
+            "retry": {
+              "count": 3,
+              "backoff": "exponential",
+              "delay": "1m"
+            },
+            "rollover": {
+              "min_size": "50gb",
+              "min_index_age": "7d",
+              "copy_alias": false,
+              "prevent_empty_rollover": true
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "state_name": "delete",
+            "conditions": {
+              "min_rollover_age": "90d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "delete",
+        "actions": [
+          {
+            "retry": {
+              "count": 3,
+              "backoff": "exponential",
+              "delay": "1m"
+            },
+            "delete": {}
+          }
+        ],
+        "transitions": []
+      }
+    ],
+    "ism_template": [
+      {
+        "index_patterns": [
+          "uxmapp_metrics"
+        ],
+        "priority": 100
+      }
+    ]
+  }
+}
