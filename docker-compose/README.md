@@ -257,7 +257,7 @@ docker compose run --rm --no-deps opensearch-dashboards-init \
 OpenSearch allows `cluster.max_shards_per_node` (1000) shards per node, unassigned replicas included.
 At the limit it refuses to create indices, so new daily indices are rejected and their data is lost,
 and Dashboards cannot create its saved-objects index during an upgrade. On a single-node cluster
-the init job therefore sets `number_of_replicas: 0` on existing indices and as the cluster default
+the init job therefore sets `number_of_replicas: 0` on existing indices, as the cluster default and for ISM's own history indices
 (`SINGLE_NODE_ZERO_REPLICAS=true`); this changes a setting only and deletes nothing. The
 `OpenSearchShardsNearLimit` alert fires at 85%, early enough to decide what to do before the limit.
 Preview the change with:

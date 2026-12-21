@@ -260,8 +260,14 @@ def ensure_single_node_replicas(dry_run):
         print("  ⏭️  replicas: not a single-node cluster, leaving replicas alone")
         return
     settings = _os("GET", "_cluster/settings?flat_settings=true").json()
-    if settings.get("persistent", {}).get("cluster.default_number_of_replicas") != "0":
-        _os("PUT", "_cluster/settings", dry_run, json={"persistent": {"cluster.default_number_of_replicas": 0}})
+    # ISM's own history indices (.opendistro-ism-managed-index-history-*) ignore the cluster default and
+    # are created with 1 replica (cluster yellow); they are system indices, so the init user cannot change
+    # them afterwards. This setting makes ISM create them with 0.
+    wanted = {"cluster.default_number_of_replicas": "0",
+              "plugins.index_state_management.history.number_of_replicas": "0"}
+    missing = {k: 0 for k, v in wanted.items() if settings.get("persistent", {}).get(k) != v}
+    if missing:
+        _os("PUT", "_cluster/settings", dry_run, json={"persistent": missing})
     resp = _os("GET", "_cat/indices?format=json&h=index,rep&expand_wildcards=open,hidden")
     with_replicas = sorted(r["index"] for r in resp.json() if r["rep"] not in ("0", None))
     print(f"  replicas: single node, {len(with_replicas)} indices still have replicas")
