@@ -296,6 +296,14 @@ services:
       # Cortex retention mirrors PROMETHEUS_RETENTION. Compactor deletes
       # blocks whose max-time is older than this; set to 0 to disable.
       - '-compactor.blocks-retention-period=${PROMETHEUS_RETENTION}'
+      # Accept samples up to this much older than the newest one (0s = off). UXM endpoint agents on
+      # laptops upload buffered metrics hours later; without a window Cortex refuses them as
+      # "out of bounds" and the collector drops them.
+      - '-ingester.out-of-order-time-window=${PROMETHEUS_OUT_OF_ORDER_WINDOW:-0s}'
+    environment:
+      # Soft memory limit for the Go runtime, a little under PROMETHEUS_MEMORY_LIMIT, so Cortex
+      # collects garbage harder instead of being OOM-killed at the container limit ("off" = unset).
+      - GOMEMLIMIT=${PROMETHEUS_GOMEMLIMIT:-off}
     volumes:
       - ./docker-compose/cortex/cortex.yaml:/etc/cortex/cortex.yaml:ro
       - prometheus-data:/data

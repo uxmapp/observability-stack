@@ -252,6 +252,21 @@ docker compose run --rm --no-deps opensearch-dashboards-init \
   sh -c "pip install -q requests pyyaml && python -u /init.py rollover --dry-run"   # then without --dry-run
 ```
 
+### Metrics (Cortex) on a busy host
+
+Cortex keeps every active series in memory, roughly 4-6 KiB each. A host with about 2500 UXM endpoints
+holds 500-600k series; about 4000 endpoints means about 1M. For such a host:
+
+```env
+PROMETHEUS_MEMORY_LIMIT=6G        # container limit
+PROMETHEUS_GOMEMLIMIT=5GiB        # Go soft limit, about 85% of the above: GC works harder instead of an OOM kill
+PROMETHEUS_OUT_OF_ORDER_WINDOW=24h
+```
+
+UXM agents on laptops upload buffered metrics hours late. Without an out-of-order window Cortex
+refuses anything older than its head block (about an hour) as "out of bounds" and the collector drops
+it (`Exporting failed. Dropping data.`). The window costs some extra memory for late samples.
+
 ### Shard limit on a single node
 
 OpenSearch allows `cluster.max_shards_per_node` (1000) shards per node, unassigned replicas included.
